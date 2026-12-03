@@ -1,48 +1,46 @@
-# LPGallery for CMSimple_XH
+# LPGallery – Folder-based JPEG gallery plugin for CMSimple_XH
 
-LPGallery shows a folder of JPEG photos as a thumbnail grid on a CMSimple_XH page. Hovering over a thumbnail shows the photo's description over the picture. Clicking a thumbnail shows the large photo with a watermark, its title and description, metadata and comments. Visitors' comments are protected by a simple sum.
+A lightweight, folder-based JPEG gallery plugin for [CMSimple_XH](https://www.cmsimple-xh.org/) (tested on CMSimple_XH 1.8 and PHP 8.3.6). Place `.jpg` or `.jpeg` photos in a folder under `userfiles/gallery/` and embed the gallery on any page. Thumbnails and `.json` sidecar files are created automatically.
 
-Each photo's information is stored in its `.json` file:
-
-- `"description"`: shown when a visitor hovers over the thumbnail, and under the large photo. Not shown in the caption under the thumbnail. The hover can be switched off with `grid_hover_description`.
-- `"tags"`: comma-separated keywords shown in small text under each thumbnail (`grid_show_tags`) and under the description on the large photo page. Size and colour are set with `tags_font_size` and `tags_color`.
-- `"alt"`: alt text for the picture, read by screen readers and search engines. Empty means the title is used.
-
-## Requirements
-
-- CMSimple_XH 1.8 (1.7 not tested)
-- PHP with the GD extension (JPEG support). Tested on PHP 8.3; PHP 8.5 is not yet tested.
-- A web server that can write to `userfiles/gallery`
+## Features
+- **Folder-based galleries:** Automatic thumbnail generation (`_thumbs/`) with optional square crop and configurable JPEG quality.
+- **On-the-fly viewer & watermark:** Scales large photos safely with `ETag` / `Cache-Control` caching and draws customizable TrueType or bitmap watermarks.
+- **JSON sidecar metadata:** Store title, description (with hover overlay), tags, alt text, price, custom metadata fields, and visitor comments per photo.
+- **Front-end admin editing & moderation:** Logged-in administrators can edit photo metadata and delete visitor comments directly from the gallery (CSRF-protected).
+- **Spam protection:** Arithmetic CAPTCHA, server-side input length limits, and exclusive file locking (`flock`) for concurrent comments.
 
 ## Installation
+1. Unzip `LPGallery.zip` and copy the `LPGallery` folder into `plugins/` so the files reside in `plugins/LPGallery/`.
+2. Ensure `userfiles/gallery/` exists and is writable by the web server (see `addendum.txt` for server permissions).
+3. Embed a gallery on any page using:
+   ```html
+   {{{LPGallery('userfiles/gallery/test')}}}
+   ```
+   *(If your host uses ModSecurity, use HTML entities: `&#123;&#123;&#123;LPGallery('userfiles/gallery/test')&#125;&#125;&#125;`)*
+4. Configure grid size, thumbnails, watermark, metadata keys, and comments under **Plugins > LPGallery > Settings**.
 
-1. Unzip `LPGallery.zip` so that the folder `LPGallery` is in `plugins/`.
-2. Create `userfiles/gallery/` and set the permissions in `help/help.htm`, section "How permissions work".
-3. Create a page and add the page tag written with HTML entities:
+## Changelog
 
-   `&#123;&#123;&#123;LPGallery('userfiles/gallery/test')&#125;&#125;&#125;`
+### 1.06 (2026-12-03)
+- Added `ETag` and `Cache-Control` HTTP caching (`304 Not Modified`) to `stream.php` so watermarked viewer images are cached by browsers.
+- Added a 25-megapixel image dimension limit in `stream.php` before GD decoding to prevent memory exhaustion (DoS).
+- Enforced `POST`-only requests for saving photo info, posting comments, and deleting comments.
+- Added server-side input sanitization and length limits (`lpg_clean_input`) on visitor comment submissions.
+- Added exclusive file locking (`flock`) during JSON sidecar reads and writes to prevent race conditions.
+- Added CSRF-protected comment deletion (`[Delete]`) for logged-in administrators.
+- Validated CSS color and font-size settings (`tags_color`, `tags_font_size`) and null-byte path checks.
 
-4. Open the page once. The folder, thumbnails and `.json` files are created automatically.
-5. Copy JPEG photos into the gallery folder and reload the page.
+### 1.05 (2026-12-03)
+- Logged-in administrators can edit a photo's title, description, tags, alt text, price, and metadata values from an *Edit information* link on each thumbnail in the grid and above the large photo.
 
-`test` in the page tag is only an example. Replace it with any gallery name, for example `holiday2026` or `cats`. Each name gets its own folder under `userfiles/gallery/`, and the name must not contain `..`.
+### 1.04
+- Added watermark transparency setting (`wm_opacity`, 0 to 100).
 
-Full instructions, the `.json` file format and the settings are in `help/help.htm`, which is linked from the Plugins menu under Help.
+### 1.03
+- Added `tags` and `alt` fields to the `.json` sidecar file.
 
-## Files
+### 1.02
+- Added CSS hover overlay showing the photo's description over thumbnails.
 
-- `index.php`: the gallery pages (thumbnail grid, large photo, comment form)
-- `stream.php`: serves the large photo with the watermark
-- `includes/engine.php`: folders, thumbnails, `.json` files and comments
-- `admin.php`: the Plugins menu entries (Settings and Help)
-- `config/config.php`: the settings
-- `config/metaconfig.php`: field types for the settings page
-- `help/help.htm`: installation, permissions and file format
-- `LICENSE`, `license.txt`: the GNU General Public License version 3
-- `README.md`: this file
-
-## Credits and license
-
-Copyright (C) 2026 Lambert Peeters. Licensed under the GNU General Public License version 3 (GPL-3.0); see `LICENSE` and `license.txt`.
-
-Inspired by Martin Svarrer's Gallery plugin (v0.9) for CMSimple.
+## License
+Copyright (C) 2026 Lambert Peeters. Licensed under the GNU General Public License v3.0 (GPL-3.0). See `LICENSE` for details.

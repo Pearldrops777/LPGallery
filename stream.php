@@ -12,7 +12,7 @@ include __DIR__ . '/config/config.php';
 
 $encoded = (string) ($_GET['src'] ?? '');
 $decoded = base64_decode($encoded, true);
-if ($decoded === false || $decoded === '') {
+if ($decoded === false || $decoded === '' || str_contains($decoded, "\0")) {
     header('HTTP/1.1 400 Bad Request');
     exit;
 }
@@ -40,8 +40,44 @@ if ($info === false) {
 
 $origW = max(1, (int) $info[0]);
 $origH = max(1, (int) $info[1]);
-$reqW = (int) ($_GET['w'] ?? 0);
-$reqH = (int) ($_GET['h'] ?? 0);
+
+// Guard against memory exhaustion (DoS) on huge images (> 25 megapixels)
+if (($origW * $origH) > 25000000) {
+    header('HTTP/1.1 413 Content Too Large');
+    exit;
+}
+
+$reqW = max(0, min(4000, (int) ($_GET['w'] ?? 0)));
+$reqH = max(0, min(4000, (int) ($_GET['h'] ?? 0)));
+
+$cfg = $plugin_cf['LPGallery'] ?? [];
+$quality = max(10, min(100, (int) ($cfg['viewer_jpeg_quality'] ?? 85)));
+
+// HTTP caching via ETag and Cache-Control
+$mtime = (int) @filemtime($realSrc);
+$wmSig = implode('|', [
+    (string) ($cfg['wm_text'] ?? ''),
+    (string) ($cfg['wm_size'] ?? ''),
+    (string) ($cfg['wm_padding'] ?? ''),
+    (string) ($cfg['wm_vertical'] ?? ''),
+    (string) ($cfg['wm_horizontal'] ?? ''),
+    (string) ($cfg['wm_hex_color'] ?? ''),
+    (string) ($cfg['wm_opacity'] ?? ''),
+    (string) $quality,
+]);
+$etag = '"' . sha1($realSrc . '|' . $mtime . '|' . $reqW . 'x' . $reqH . '|' . $wmSig) . '"';
+
+header('Cache-Control: public, max-age=86400');
+header('ETag: ' . $etag);
+if ($mtime > 0) {
+    header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mtime) . ' GMT');
+}
+
+$ifNoneMatch = trim((string) ($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
+if ($ifNoneMatch === $etag) {
+    header('HTTP/1.1 304 Not Modified');
+    exit;
+}
 
 $ratio = 1.0;
 if ($reqW > 0) {
@@ -62,8 +98,8 @@ if ($srcImg === false) {
 
 $canvas = imagecreatetruecolor($outW, $outH);
 imagecopyresampled($canvas, $srcImg, 0, 0, 0, 0, $outW, $outH, imagesx($srcImg), imagesy($srcImg));
+imagedestroy($srcImg);
 
-$cfg = $plugin_cf['LPGallery'] ?? [];
 $wmText = trim((string) ($cfg['wm_text'] ?? ''));
 
 if ($wmText !== '') {
@@ -76,11 +112,16 @@ if ($wmText !== '') {
     $posX = (string) ($cfg['wm_horizontal'] ?? 'center');
 
     $hex = str_pad(substr(ltrim((string) ($cfg['wm_hex_color'] ?? 'ffffff'), '#'), 0, 6), 6, '0');
-    $rgb = imagecolorallocate(
+    // wm_opacity: 0 = invisible, 100 = solid. GD alpha runs from 0 (opaque) to 127 (transparent).
+    $opacity = max(0, min(100, (int) ($cfg['wm_opacity'] ?? 100)));
+    $alpha = (int) round(127 * (1 - $opacity / 100));
+    imagealphablending($canvas, true);
+    $rgb = imagecolorallocatealpha(
         $canvas,
         (int) hexdec(substr($hex, 0, 2)),
         (int) hexdec(substr($hex, 2, 2)),
-        (int) hexdec(substr($hex, 4, 2))
+        (int) hexdec(substr($hex, 4, 2)),
+        $alpha
     );
 
     $fontFile = null;
@@ -143,7 +184,7 @@ if ($wmText !== '') {
     }
 }
 
-$quality = max(10, min(100, (int) ($cfg['viewer_jpeg_quality'] ?? 85)));
 header('Content-Type: image/jpeg');
 imagejpeg($canvas, null, $quality);
+imagedestroy($canvas);
 exit;

@@ -19,10 +19,15 @@ function lpg_bool(mixed $val): bool
 
 function lpg_param(string $key): string
 {
-    if (isset($_POST[$key])) {
+    if (isset($_POST[$key]) && is_scalar($_POST[$key])) {
         return (string) $_POST[$key];
     }
-    return isset($_GET[$key]) ? (string) $_GET[$key] : '';
+    return (isset($_GET[$key]) && is_scalar($_GET[$key])) ? (string) $_GET[$key] : '';
+}
+
+function lpg_post_param(string $key): string
+{
+    return (isset($_POST[$key]) && is_scalar($_POST[$key])) ? (string) $_POST[$key] : '';
 }
 
 function lpg_esc(string $text): string
@@ -37,6 +42,9 @@ function lpg_notice(string $text): string
 
 function lpg_resolve_folder(string $input): ?string
 {
+    if (str_contains($input, "\0")) {
+        return null;
+    }
     $clean = trim(str_replace('\\', '/', $input), '/');
     if ($clean === '' || str_contains($clean, '..')) {
         return null;
@@ -146,6 +154,7 @@ function lpg_ensure_sidecar(string $absDir, string $imageFile): void
         'description' => '',
         'tags' => '',
         'alt' => '',
+        'price' => '',
         'meta' => $metaFields,
         'comments' => [],
     ];
@@ -163,6 +172,7 @@ function lpg_read_sidecar(string $jsonPath): array
         'description' => '',
         'tags' => '',
         'alt' => '',
+        'price' => '',
         'meta' => [],
         'comments' => [],
     ];
@@ -186,24 +196,95 @@ function lpg_read_sidecar(string $jsonPath): array
         'description' => (string) ($decoded['description'] ?? ''),
         'tags' => (string) ($decoded['tags'] ?? ''),
         'alt' => (string) ($decoded['alt'] ?? ''),
+        'price' => (string) ($decoded['price'] ?? ''),
         'meta' => is_array($decoded['meta'] ?? null) ? $decoded['meta'] : [],
         'comments' => is_array($decoded['comments'] ?? null) ? $decoded['comments'] : [],
     ];
 }
 
-function lpg_append_comment(string $jsonPath, string $author, string $message): void
+/**
+ * Atomically read, mutate, and write a JSON sidecar file under an exclusive lock.
+ */
+function lpg_mutate_sidecar(string $jsonPath, callable $mutator): bool
 {
-    $data = lpg_read_sidecar($jsonPath);
-    $data['comments'][] = [
-        'date' => date('Y-m-d H:i'),
-        'author' => $author,
-        'message' => $message,
-    ];
-
-    $encoded = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    if ($encoded !== false) {
-        lpg_write_file($jsonPath, $encoded . "\n");
+    $prev = umask(0);
+    $fp = @fopen($jsonPath, 'c+');
+    if ($fp === false) {
+        umask($prev);
+        return false;
     }
+
+    if (!flock($fp, LOCK_EX)) {
+        fclose($fp);
+        umask($prev);
+        return false;
+    }
+
+    $raw = stream_get_contents($fp);
+    $decoded = (is_string($raw) && trim($raw) !== '') ? json_decode($raw, true) : null;
+    if (!is_array($decoded)) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        umask($prev);
+        return false;
+    }
+
+    $updated = $mutator($decoded);
+    if (!is_array($updated)) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        umask($prev);
+        return false;
+    }
+
+    $encoded = json_encode($updated, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($encoded === false) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        umask($prev);
+        return false;
+    }
+
+    rewind($fp);
+    ftruncate($fp, 0);
+    $written = fwrite($fp, $encoded . "\n");
+    fflush($fp);
+    @chmod($jsonPath, 0664);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    umask($prev);
+
+    return $written !== false;
+}
+
+function lpg_append_comment(string $jsonPath, string $author, string $message): bool
+{
+    return lpg_mutate_sidecar($jsonPath, static function (array $data) use ($author, $message): array {
+        if (!isset($data['comments']) || !is_array($data['comments'])) {
+            $data['comments'] = [];
+        }
+        $data['comments'][] = [
+            'date' => date('Y-m-d H:i'),
+            'author' => $author,
+            'message' => $message,
+        ];
+        return $data;
+    });
+}
+
+function lpg_delete_comment(string $jsonPath, int $commentIdx): bool
+{
+    if ($commentIdx < 0) {
+        return false;
+    }
+    return lpg_mutate_sidecar($jsonPath, static function (array $data) use ($commentIdx): ?array {
+        if (!isset($data['comments']) || !is_array($data['comments']) || !array_key_exists($commentIdx, $data['comments'])) {
+            return null;
+        }
+        unset($data['comments'][$commentIdx]);
+        $data['comments'] = array_values($data['comments']);
+        return $data;
+    });
 }
 
 function lpg_format_title(string $title, string $imageFile): string
@@ -268,6 +349,7 @@ function lpg_build_thumbnail(string $absDir, string $imageFile, int $maxPx, int 
 
     $canvas = imagecreatetruecolor($dstW, $dstH);
     imagecopyresampled($canvas, $src, 0, 0, $cropX, $cropY, $dstW, $dstH, $cropW, $cropH);
+    imagedestroy($src);
 
     $prev = umask(0);
     $saved = imagejpeg($canvas, $dest, $quality);
@@ -275,6 +357,31 @@ function lpg_build_thumbnail(string $absDir, string $imageFile, int $maxPx, int 
         @chmod($dest, 0664);
     }
     umask($prev);
+    imagedestroy($canvas);
 
     return $saved;
+}
+
+function lpg_update_sidecar(string $jsonPath, array $fields, array $metaValues): bool
+{
+    return lpg_mutate_sidecar($jsonPath, static function (array $data) use ($fields, $metaValues): array {
+        foreach (['title', 'description', 'tags', 'alt', 'price'] as $key) {
+            if (array_key_exists($key, $fields)) {
+                $data[$key] = (string) $fields[$key];
+            }
+        }
+
+        if (!isset($data['meta']) || !is_array($data['meta'])) {
+            $data['meta'] = [];
+        }
+        $i = 0;
+        foreach ($data['meta'] as $k => $_unused) {
+            if (array_key_exists($i, $metaValues)) {
+                $data['meta'][$k] = $metaValues[$i];
+            }
+            $i++;
+        }
+
+        return $data;
+    });
 }

@@ -1,0 +1,94 @@
+LPGallery - file permissions addendum
+=====================================
+
+Most hosted websites work without any of this. Read this file only if LPGallery shows one of these messages:
+
+- "Cannot create or write to userfiles/gallery/..."
+- "Folder ... is not writable by the web server"
+- "Could not save file ./plugins/LPGallery/config/config.php"
+
+Who needs write access
+----------------------
+The web server user (www-data on Ubuntu/Debian) must be able to write to userfiles/gallery/ and everything below it. LPGallery creates gallery folders, _thumbs/ folders, thumbnails and .json files there automatically, with the right permissions.
+
+How the permissions work
+------------------------
+userfiles/gallery/ is set to 2775. The 2 is the setgid bit: anything created inside it gets the group www-data. The setgid bit does NOT copy the permissions of the parent folder. A folder you create yourself (by FTP, SFTP or a file manager) gets the permissions of your account's umask, usually 755, so www-data cannot write to it. Folders and files created by the plugin itself are written with mode 775 and 664, so they work. Keep 2775 on userfiles/gallery/; if it changes, new folders may not get the right group.
+
+Photos you copy in yourself keep the permissions your client gives them. They work as long as they are world-readable (644).
+
+POSIX ACLs: if "ls -ld" shows a + after the permissions (for example drwxrwsr-x+), an access control list may block www-data from writing. The setup commands below remove these lists first.
+
+Folders and files
+-----------------
+Path                                         Owner / group          Permissions            Why
+userfiles/                                   youruser / www-data    755                    Read only for the web server.
+userfiles/gallery/                           youruser / www-data    2775                   Created once. LPGallery creates everything below it.
+plugins/LPGallery/ (PHP files, includes/)    youruser / www-data    folders 755, files 644 Read only for the web server.
+plugins/LPGallery/config/                    youruser / www-data    2775                   CMSimple_XH saves config.php here.
+plugins/LPGallery/config/config.php          youruser / www-data    664                    Settings saved from Plugins > LPGallery > Settings.
+
+Never use 777. The 2 in 2775 keeps new folders and files in the www-data group.
+
+Setup commands
+--------------
+Run these on the server with sudo. Change the variables at the top first if needed.
+
+    CMS=/var/www/html
+    OWNER=youruser
+    WEB=www-data
+    PLUGIN=$CMS/plugins/LPGallery
+
+    # create the gallery folder once and remove blocking ACLs
+    sudo mkdir -p $CMS/userfiles/gallery
+    sudo setfacl -b -R $CMS/userfiles/gallery
+    sudo chown -R $OWNER:$WEB $CMS/userfiles/gallery
+    sudo chmod 2775 $CMS/userfiles/gallery
+
+    # userfiles itself stays read-only for the web server
+    sudo chown $OWNER:$WEB $CMS/userfiles
+    sudo chmod 755 $CMS/userfiles
+
+    # plugin code: read-only for the web server
+    sudo setfacl -b -R $PLUGIN
+    sudo chown -R $OWNER:$WEB $PLUGIN
+    sudo find $PLUGIN -type d -exec chmod 755 {} +
+    sudo find $PLUGIN -type f -exec chmod 644 {} +
+
+    # plugin config folder that CMSimple_XH writes to when settings are saved
+    sudo chmod 2775 $PLUGIN/config
+    sudo chmod 664 $PLUGIN/config/config.php
+
+    # optional: let your account edit gallery files without sudo, then log in again
+    sudo usermod -aG $WEB $OWNER
+
+To check the permissions afterwards:
+
+    ls -ld $CMS/userfiles $CMS/userfiles/gallery $PLUGIN/config
+
+Adding a gallery folder by hand
+-------------------------------
+Use this when you create a folder such as userfiles/gallery/Frankfurt/ yourself. The same commands fix a folder that already exists.
+
+    CMS=/var/www/html
+    GALLERY=$CMS/userfiles/gallery
+    NAME=yourgalleryname
+    OWNER=youruser
+    WEB=www-data
+
+    # owner and group, setgid so the group is kept, group can write
+    sudo mkdir -p $GALLERY/$NAME
+    sudo chown -R $OWNER:$WEB $GALLERY/$NAME
+    sudo find $GALLERY/$NAME -type d -exec chmod 2775 {} +
+    sudo find $GALLERY/$NAME -type f -exec chmod 664 {} +
+
+Then reload the gallery page. Photos you copy in later keep the permissions your client gives them, so run the last two find commands again if their thumbnails are not created.
+
+Optional: make every new folder work automatically
+--------------------------------------------------
+Default ACLs give www-data write access to folders and files created later, whatever the umask of the creator. This needs the acl package ("setfacl --version" should print a version) and a filesystem with ACLs enabled:
+
+    sudo setfacl -R -m g:$WEB:rwX $GALLERY
+    sudo setfacl -R -d -m g:$WEB:rwX $GALLERY
+
+The first line fixes existing folders and the second sets the default for new ones. Do not run the "setfacl -b" lines from the setup commands after this, because they remove these ACLs. If setfacl is not available, set the umask of your account to 002 in ~/.bashrc or in your FTP client, so that folders you create get mode 775.

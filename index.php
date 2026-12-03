@@ -56,13 +56,23 @@ function LPGallery(string $folder = ''): string
         lpg_ensure_sidecar($absDir, $img);
     }
 
-    $view = lpg_param('lpg_view');
-    $item = lpg_param('lpg_item');
+    $isPost = (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST');
+    $view = $isPost ? lpg_post_param('lpg_view') : lpg_param('lpg_view');
+    $item = $isPost ? lpg_post_param('lpg_item') : lpg_param('lpg_item');
     $page = max(0, (int) lpg_param('lpg_page'));
     $idx = $item !== '' ? (int) $item : -1;
 
-    if ($view === 'save_comment' && isset($images[$idx])) {
+    if ($isPost && $view === 'save_info' && isset($images[$idx])) {
+        return lpg_handle_info_post($relPath, $absDir, $images, $idx, $perPage, $cfg);
+    }
+    if ($view === 'info' && isset($images[$idx])) {
+        return lpg_render_info_form($relPath, $absDir, $images, $idx, $perPage);
+    }
+    if ($isPost && $view === 'save_comment' && isset($images[$idx])) {
         return lpg_handle_comment_post($relPath, $absDir, $images, $idx, $perPage, $cfg);
+    }
+    if ($isPost && $view === 'delete_comment' && isset($images[$idx])) {
+        return lpg_handle_comment_delete($absDir, $images, $idx, $perPage);
     }
     if ($view === 'comment' && isset($images[$idx])) {
         return lpg_render_comment_form($relPath, $images, $idx, $perPage, $cfg);
@@ -72,6 +82,18 @@ function LPGallery(string $folder = ''): string
     }
 
     return lpg_render_grid($relPath, $absDir, $images, $page, $perPage, $cfg);
+}
+
+function lpg_safe_css_size(string $val, string $fallback = '0.75em'): string
+{
+    $v = trim($val);
+    return preg_match('/^[0-9]+(\.[0-9]+)?(px|em|rem|%)$/', $v) === 1 ? $v : $fallback;
+}
+
+function lpg_safe_css_color(string $val, string $fallback = '#888888'): string
+{
+    $v = trim($val);
+    return preg_match('/^#[0-9a-fA-F]{3,8}$/', $v) === 1 ? $v : $fallback;
 }
 
 function lpg_render_grid(string $relPath, string $absDir, array $images, int $page, int $perPage, array $cfg): string
@@ -97,14 +119,14 @@ function lpg_render_grid(string $relPath, string $absDir, array $images, int $pa
     $cols = max(1, (int) ($cfg['grid_columns'] ?? 3));
     $thumbMax = max(32, (int) ($cfg['thumb_max_px'] ?? 160));
     $thumbQuality = max(10, min(100, (int) ($cfg['thumb_jpeg_quality'] ?? 80)));
-    $squareCrop = lpg_bool($cfg['thumb_square_crop'] ?? 'true');
+    $squareCrop = lpg_bool($cfg['thumb_square_crop'] ?? 'false');
     $showCaptions = lpg_bool($cfg['grid_show_captions'] ?? 'true');
     $captionPos = strtolower((string) ($cfg['grid_caption_position'] ?? 'below'));
     $showComments = lpg_bool($cfg['comments_enabled'] ?? 'true');
     $hoverDesc = lpg_bool($cfg['grid_hover_description'] ?? 'true');
     $showGridTags = lpg_bool($cfg['grid_show_tags'] ?? 'true');
-    $tagsSize = trim((string) ($cfg['tags_font_size'] ?? '0.75em'));
-    $tagsColor = trim((string) ($cfg['tags_color'] ?? '#888888'));
+    $tagsSize = lpg_safe_css_size((string) ($cfg['tags_font_size'] ?? '0.75em'));
+    $tagsColor = lpg_safe_css_color((string) ($cfg['tags_color'] ?? '#888888'));
 
     $gridId = 'lpg-grid-' . substr(md5($relPath), 0, 8);
     $out .= '<style>'
@@ -159,6 +181,10 @@ function lpg_render_grid(string $relPath, string $absDir, array $images, int $pa
         if ($captionPos !== 'above') {
             $out .= $captionHtml;
         }
+        // Price is always shown under the thumbnail when it is set (independent of the caption setting)
+        if ($meta['price'] !== '') {
+            $out .= '<div class="lpg-price" style="font-weight:600">Price: ' . lpg_esc($meta['price']) . '</div>';
+        }
         // Tags are visible, small text under the thumbnail; search engines index it too
         if ($showGridTags && $meta['tags'] !== '') {
             $out .= '<div class="lpg-tags lpg-grid-tags" style="font-size:' . lpg_esc($tagsSize) . ';color:' . lpg_esc($tagsColor) . '">'
@@ -171,6 +197,10 @@ function lpg_render_grid(string $relPath, string $absDir, array $images, int $pa
                 . '<span class="lpg-comment-count">' . ($cCount === 1 ? '1 comment' : $cCount . ' comments') . '</span>'
                 . ' &middot; <a class="lpg-comment-add" href="' . lpg_esc($commentUrl) . '">Comment</a>'
                 . '</div>';
+        }
+        if (lpg_is_admin()) {
+            $editUrl = $baseUrl . '&lpg_view=info&lpg_item=' . $idx . '&lpg_page=' . $currentPage;
+            $out .= '<div class="lpg-card-meta lpg-admin-edit"><a class="lpg-info-edit" href="' . lpg_esc($editUrl) . '">Edit information</a></div>';
         }
         $out .= '</figure>';
     }
@@ -218,8 +248,12 @@ function lpg_render_viewer(string $relPath, string $absDir, array $images, int $
 
     $showCaptions = lpg_bool($cfg['grid_show_captions'] ?? 'true');
     $captionPos = strtolower((string) ($cfg['grid_caption_position'] ?? 'below'));
-    $tagsSize = trim((string) ($cfg['tags_font_size'] ?? '0.75em'));
-    $tagsColor = trim((string) ($cfg['tags_color'] ?? '#888888'));
+    $tagsSize = lpg_safe_css_size((string) ($cfg['tags_font_size'] ?? '0.75em'));
+    $tagsColor = lpg_safe_css_color((string) ($cfg['tags_color'] ?? '#888888'));
+
+    if (lpg_is_admin()) {
+        $out .= '<p class="lpg-admin-edit"><a class="lpg-info-edit" href="' . lpg_esc($baseUrl . '&lpg_view=info&lpg_item=' . $idx . '&lpg_page=' . $page) . '">Edit information</a></p>';
+    }
 
     $headerHtml = '';
     if ($showCaptions) {
@@ -232,6 +266,9 @@ function lpg_render_viewer(string $relPath, string $absDir, array $images, int $
             $headerHtml .= '<div class="lpg-tags" style="font-size:' . lpg_esc($tagsSize) . ';color:' . lpg_esc($tagsColor) . '">' . lpg_esc($meta['tags']) . '</div>';
         }
         $headerHtml .= '</div>';
+    }
+    if ($meta['price'] !== '') {
+        $headerHtml .= '<div class="lpg-price" style="font-weight:600">Price: ' . lpg_esc($meta['price']) . '</div>';
     }
 
     if ($captionPos === 'above') {
@@ -267,9 +304,11 @@ function lpg_render_viewer(string $relPath, string $absDir, array $images, int $
 
     if (lpg_bool($cfg['comments_enabled'] ?? 'true')) {
         $commentUrl = $baseUrl . '&lpg_view=comment&lpg_item=' . $idx . '&lpg_page=' . $page;
+        $isAdmin = lpg_is_admin();
+        $token = $isAdmin ? lpg_info_token() : '';
         $out .= '<div class="lpg-comments">';
         $out .= '<p><a class="lpg-comment-add" href="' . lpg_esc($commentUrl) . '">Add a comment</a></p>';
-        foreach ($meta['comments'] as $c) {
+        foreach ($meta['comments'] as $cIdx => $c) {
             $author = trim((string) ($c['author'] ?? ''));
             $date = trim((string) ($c['date'] ?? ''));
             $msg = trim((string) ($c['message'] ?? ''));
@@ -277,8 +316,19 @@ function lpg_render_viewer(string $relPath, string $absDir, array $images, int $
                 continue;
             }
             $header = implode(' &middot; ', array_filter([$author !== '' ? lpg_esc($author) : 'Anonymous', lpg_esc($date)]));
+            $deleteHtml = '';
+            if ($isAdmin) {
+                $deleteHtml = ' <form method="post" action="' . lpg_esc($baseUrl) . '" style="display:inline"'
+                    . ' onsubmit="return confirm(\'Delete this comment?\')">'
+                    . '<input type="hidden" name="lpg_view" value="delete_comment">'
+                    . '<input type="hidden" name="lpg_item" value="' . $idx . '">'
+                    . '<input type="hidden" name="lpg_comment_idx" value="' . (int) $cIdx . '">'
+                    . '<input type="hidden" name="lpg_token" value="' . lpg_esc($token) . '">'
+                    . '<button type="submit">[Delete]</button>'
+                    . '</form>';
+            }
             $out .= '<article class="lpg-comment">'
-                . '<div class="lpg-comment-head">' . $header . '</div>'
+                . '<div class="lpg-comment-head">' . $header . $deleteHtml . '</div>'
                 . '<div class="lpg-comment-body">' . nl2br(lpg_esc($msg)) . '</div>'
                 . '</article>';
         }
@@ -334,12 +384,12 @@ function lpg_handle_comment_post(string $relPath, string $absDir, array $images,
     $expected = (string) ($_SESSION['lpg_captcha_answer'] ?? '');
     unset($_SESSION['lpg_captcha_answer']);
 
-    $author = trim(lpg_param('lpg_author'));
-    $message = trim(lpg_param('lpg_message'));
+    $author = lpg_clean_input(lpg_post_param('lpg_author'), 60);
+    $message = lpg_clean_input(lpg_post_param('lpg_message'), 1000, true);
 
     if (lpg_bool($cfg['comments_captcha'] ?? 'true')) {
-        $given = trim(lpg_param('lpg_captcha'));
-        if ($expected === '' || $given !== $expected) {
+        $given = trim(lpg_post_param('lpg_captcha'));
+        if ($expected === '' || !hash_equals($expected, $given)) {
             return lpg_render_comment_form($relPath, $images, $idx, $perPage, $cfg, 'Incorrect spam check answer. Please try again.', $author, $message);
         }
     }
@@ -349,6 +399,155 @@ function lpg_handle_comment_post(string $relPath, string $absDir, array $images,
     }
 
     $page = (int) floor($idx / $perPage);
-    header('Location: ' . $sn . '?' . $su . '&lpg_view=photo&lpg_item=' . $idx . '&lpg_page=' . $page);
+    header('Location: ' . $sn . '?' . $su . '&lpg_view=photo&lpg_item=' . $idx . '&lpg_page=' . $page, true, 303);
+    exit;
+}
+
+function lpg_handle_comment_delete(string $absDir, array $images, int $idx, int $perPage): string
+{
+    global $sn, $su;
+
+    if (!lpg_is_admin()) {
+        return lpg_notice('Only logged-in administrators can delete comments.');
+    }
+
+    $expected = (string) ($_SESSION['lpg_info_token'] ?? '');
+    if ($expected === '' || !hash_equals($expected, lpg_post_param('lpg_token'))) {
+        return lpg_notice('This delete request has expired. Open the photo and try again.');
+    }
+
+    $commentIdxRaw = lpg_post_param('lpg_comment_idx');
+    if ($commentIdxRaw !== '' && ctype_digit($commentIdxRaw)) {
+        lpg_delete_comment($absDir . lpg_sidecar_name($images[$idx]), (int) $commentIdxRaw);
+    }
+
+    $page = (int) floor($idx / $perPage);
+    header('Location: ' . $sn . '?' . $su . '&lpg_view=photo&lpg_item=' . $idx . '&lpg_page=' . $page, true, 303);
+    exit;
+}
+
+function lpg_is_admin(): bool
+{
+    global $adm;
+
+    return !empty($adm);
+}
+
+function lpg_clean_input(string $value, int $max, bool $multiline = false): string
+{
+    $value = str_replace(["\r\n", "\r"], "\n", $value);
+    if (!$multiline) {
+        $value = str_replace("\n", ' ', $value);
+    }
+    $clean = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
+    return mb_substr(trim($clean ?? ''), 0, $max, 'UTF-8');
+}
+
+function lpg_info_token(): string
+{
+    if (empty($_SESSION['lpg_info_token'])) {
+        $_SESSION['lpg_info_token'] = bin2hex(random_bytes(16));
+    }
+    return (string) $_SESSION['lpg_info_token'];
+}
+
+function lpg_render_info_form(string $relPath, string $absDir, array $images, int $idx, int $perPage, string $error = '', ?array $posted = null): string
+{
+    global $sn, $su;
+
+    if (!lpg_is_admin()) {
+        return lpg_notice('Only logged-in administrators can edit photo information.');
+    }
+
+    $file = $images[$idx];
+    $page = (int) floor($idx / $perPage);
+    $baseUrl = $sn . '?' . $su;
+    $meta = lpg_read_sidecar($absDir . lpg_sidecar_name($file));
+
+    if ($posted === null) {
+        $metaValues = [];
+        foreach ($meta['meta'] as $v) {
+            $metaValues[] = is_scalar($v) ? (string) $v : '';
+        }
+        $posted = [
+            'title' => $meta['title'],
+            'description' => $meta['description'],
+            'tags' => $meta['tags'],
+            'alt' => $meta['alt'],
+            'price' => $meta['price'],
+            'meta' => $metaValues,
+        ];
+    }
+
+    $out = '<section class="lpg-info-form">';
+    $out .= '<p><a href="' . lpg_esc($baseUrl . '&lpg_view=photo&lpg_item=' . $idx . '&lpg_page=' . $page) . '">&larr; Back to photo</a></p>';
+    if ($error !== '') {
+        $out .= '<p class="lpg-error"><strong>' . lpg_esc($error) . '</strong></p>';
+    }
+    $out .= '<p><img src="' . lpg_esc(lpg_public_url($relPath, '_thumbs/' . $file)) . '" alt="' . lpg_esc($file) . '"></p>';
+    $out .= '<form method="post" action="' . lpg_esc($baseUrl) . '">';
+    $out .= '<input type="hidden" name="lpg_view" value="save_info">';
+    $out .= '<input type="hidden" name="lpg_item" value="' . $idx . '">';
+    $out .= '<input type="hidden" name="lpg_page" value="' . $page . '">';
+    $out .= '<input type="hidden" name="lpg_token" value="' . lpg_esc(lpg_info_token()) . '">';
+    $out .= '<p><label>Title<br><input type="text" name="lpg_title" maxlength="200" size="50" value="' . lpg_esc((string) $posted['title']) . '"></label></p>';
+    $out .= '<p><label>Description<br><textarea name="lpg_description" rows="5" cols="50" maxlength="2000">' . lpg_esc((string) $posted['description']) . '</textarea></label></p>';
+    $out .= '<p><label>Tags (comma-separated)<br><input type="text" name="lpg_tags" maxlength="300" size="50" value="' . lpg_esc((string) $posted['tags']) . '"></label></p>';
+    $out .= '<p><label>Alt text<br><input type="text" name="lpg_alt" maxlength="200" size="50" value="' . lpg_esc((string) $posted['alt']) . '"></label></p>';
+    $out .= '<p><label>Price<br><input type="text" name="lpg_price" maxlength="60" size="20" value="' . lpg_esc((string) $posted['price']) . '"></label></p>';
+
+    $i = 0;
+    foreach (array_keys($meta['meta']) as $k) {
+        $val = $posted['meta'][$i] ?? '';
+        $out .= '<p><label>' . lpg_esc((string) $k) . '<br><input type="text" name="lpg_meta[' . $i . ']" maxlength="200" size="50" value="' . lpg_esc((string) $val) . '"></label></p>';
+        $i++;
+    }
+
+    $out .= '<p><button type="submit">Save information</button></p>';
+    $out .= '</form></section>';
+
+    return $out;
+}
+
+function lpg_handle_info_post(string $relPath, string $absDir, array $images, int $idx, int $perPage, array $cfg): string
+{
+    global $sn, $su;
+
+    if (!lpg_is_admin()) {
+        return lpg_notice('Only logged-in administrators can edit photo information.');
+    }
+
+    $expected = (string) ($_SESSION['lpg_info_token'] ?? '');
+    if ($expected === '' || !hash_equals($expected, lpg_post_param('lpg_token'))) {
+        return lpg_notice('This edit form has expired. Open the photo and try again.');
+    }
+
+    $file = $images[$idx];
+    $page = (int) floor($idx / $perPage);
+    $fields = [
+        'title' => lpg_clean_input(lpg_post_param('lpg_title'), 200),
+        'description' => lpg_clean_input(lpg_post_param('lpg_description'), 2000, true),
+        'tags' => lpg_clean_input(lpg_post_param('lpg_tags'), 300),
+        'alt' => lpg_clean_input(lpg_post_param('lpg_alt'), 200),
+        'price' => lpg_clean_input(lpg_post_param('lpg_price'), 60),
+    ];
+
+    $metaValues = [];
+    $rawMeta = $_POST['lpg_meta'] ?? [];
+    if (is_array($rawMeta)) {
+        foreach ($rawMeta as $k => $v) {
+            $metaValues[(int) $k] = is_scalar($v) ? lpg_clean_input((string) $v, 200) : '';
+        }
+    }
+
+    if (!lpg_update_sidecar($absDir . lpg_sidecar_name($file), $fields, $metaValues)) {
+        return lpg_render_info_form(
+            $relPath, $absDir, $images, $idx, $perPage,
+            'Could not save. The information file may be broken or not writable (see help/help.htm).',
+            $fields + ['meta' => $metaValues]
+        );
+    }
+
+    header('Location: ' . $sn . '?' . $su . '&lpg_view=photo&lpg_item=' . $idx . '&lpg_page=' . $page, true, 303);
     exit;
 }
